@@ -2,8 +2,7 @@
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
-#include <Geode/utils/async.hpp>
-#include <Geode/utils/web.hpp>
+#include <Geode/utils/general.hpp>
 
 using namespace geode::prelude;
 
@@ -53,10 +52,6 @@ static double num(matjson::Value const& v, char const* key, double fallback, dou
 }
 
 class $modify(DecoEditorUI, EditorUI) {
-    struct Fields {
-        async::TaskHolder<web::WebResponse> request;
-    };
-
     bool init(LevelEditorLayer* layer) {
         if (!EditorUI::init(layer)) return false;
         auto menu = CCMenu::create();
@@ -64,6 +59,11 @@ class $modify(DecoEditorUI, EditorUI) {
             ButtonSprite::create("AI Deco"), this, menu_selector(DecoEditorUI::onDeco));
         button->setScale(.6f);
         menu->addChild(button);
+        auto paste = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create("Paste Deco"), this, menu_selector(DecoEditorUI::onPaste));
+        paste->setScale(.6f);
+        paste->setPosition({0.f, -28.f});
+        menu->addChild(paste);
         menu->setPosition({45.f, CCDirector::get()->getWinSize().height - 75.f});
         menu->setID("ai-deco-menu"_spr);
         this->addChild(menu, 100);
@@ -75,27 +75,21 @@ class $modify(DecoEditorUI, EditorUI) {
     }
 
     void onDeco(CCObject*) {
-        if (m_fields->request.isPending()) return alert("Still working, hang on.");
         auto selected = this->getSelectedObjects();
         if (!selected || selected->count() == 0) return alert("Select your gameplay first.");
         if (selected->count() > 600) return alert("Select 600 objects or fewer.");
-        if (Mod::get()->getSettingValue<std::string>("api-key").empty())
-            return alert("Add your API key in the mod settings.");
-
         std::string objects;
-        float minX = 1e9f;
         for (auto obj : CCArrayExt<GameObject*>(selected)) {
-            minX = std::min(minX, obj->getPositionX());
             objects += fmt::format("[{},{:.0f},{:.0f}]", obj->m_objectID,
                 obj->getPositionX(), obj->getPositionY() - 90.f);
         }
 
-        PromptPopup::create([this, objects, minX](std::string theme) {
-            this->send(theme, objects, minX);
+        PromptPopup::create([this, objects](std::string theme) {
+            this->copyPrompt(theme, objects);
         })->show();
     }
 
-    void send(std::string const& theme, std::string const& objects, float minX) {
+    void copyPrompt(std::string const& theme, std::string const& objects) {
         std::string system =
             "You decorate Geometry Dash levels. One block is 30 units. You get gameplay objects "
             "as [id,x,y] and a theme. Add decoration behind and around the gameplay, never "
@@ -106,53 +100,24 @@ class $modify(DecoEditorUI, EditorUI) {
             "\"rot\":0,\"color\":0,\"z\":0}]}. Up to 6 colors and 400 objects. "
             "color is an index into colors. z from -50 (far back) to 50.";
 
-        auto message = matjson::makeObject({
-            {"role", "user"},
-            {"content", "Theme: " + theme + "\nGameplay: " + objects}
-        });
-        auto messages = matjson::Value::array();
-        messages.push(message);
-        auto body = matjson::makeObject({
-            {"model", Mod::get()->getSettingValue<std::string>("model")},
-            {"max_tokens", 16000},
-            {"system", system},
-            {"messages", messages}
-        });
-
-        auto req = web::WebRequest();
-        req.header("x-api-key", Mod::get()->getSettingValue<std::string>("api-key"));
-        req.header("anthropic-version", "2023-06-01");
-        req.header("content-type", "application/json");
-        req.timeout(asp::Duration::fromSecs(240));
-        req.bodyJSON(body);
-
-        Notification::create("Decorating... this can take a minute")->show();
-        m_fields->request.spawn(
-            req.post("https://api.anthropic.com/v1/messages"),
-            [this, minX](web::WebResponse res) { this->apply(res, minX); });
+        clipboard::write(system + "\nTheme: " + theme + "\nGameplay: " + objects);
+        alert("Prompt copied. Paste it into claude.ai, copy the whole reply, then press Paste Deco.");
     }
 
-    void apply(web::WebResponse const& res, float minX) {
-        if (!res.ok()) {
-            log::error("{}", res.string().unwrapOr("no body"));
-            return alert(fmt::format("Request failed ({}). Check the logs.", res.code()));
-        }
-        auto json = res.json().unwrapOr(matjson::Value());
-        std::string text;
-        if (json.contains("content")) {
-            for (auto const& block : json["content"]) {
-                if (block.contains("text")) text += block["text"].asString().unwrapOr("");
-            }
-        }
+    void onPaste(CCObject*) {
+        std::string text = clipboard::read();
         auto start = text.find('{');
         auto end = text.rfind('}');
         if (start == std::string::npos || end == std::string::npos || end < start)
-            return alert("No decoration came back. Try again.");
+            return alert("Copy Claude's reply first.");
         auto parsed = matjson::parse(text.substr(start, end - start + 1));
         if (!parsed) return alert("Reply was cut off or invalid. Select less and retry.");
         auto deco = parsed.unwrap();
         if (!deco.contains("objects") || !deco.contains("colors"))
-            return alert("Reply was missing data. Try again.");
+            return alert("That is not a deco reply. Copy Claude's answer, not the prompt.");
+
+        double minX = 1000000;
+        for (auto const& o : deco["objects"]) minX = std::min(minX, num(o, "x", 0, 0, 1000000));
 
         int first = Mod::get()->getSettingValue<int64_t>("first-channel");
         int layer = Mod::get()->getSettingValue<int64_t>("layer");
@@ -163,7 +128,7 @@ class $modify(DecoEditorUI, EditorUI) {
         for (auto const& c : deco["colors"]) {
             if (i >= 6) break;
             out += fmt::format("1,899,2,{:.0f},3,{},7,{},8,{},9,{},10,0,23,{},35,{:.2f},17,{},20,{};",
-                std::max(0.f, minX - 300.f), 300 + i * 30,
+                std::max(0.0, minX - 300.0), 300 + i * 30,
                 (int)num(c, "r", 255, 0, 255), (int)num(c, "g", 255, 0, 255),
                 (int)num(c, "b", 255, 0, 255), first + i, num(c, "opacity", 1, 0, 1),
                 (c.contains("glow") && c["glow"].asBool().unwrapOr(false)) ? 1 : 0, layer);
