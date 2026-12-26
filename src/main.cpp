@@ -123,7 +123,7 @@ class $modify(DecoEditorUI, EditorUI) {
         req.header("x-api-key", Mod::get()->getSettingValue<std::string>("api-key"));
         req.header("anthropic-version", "2023-06-01");
         req.header("content-type", "application/json");
-        req.timeout(std::chrono::seconds(240));
+        req.timeout(asp::Duration::fromSecs(240));
         req.bodyJSON(body);
 
         Notification::create("Decorating... this can take a minute")->show();
