@@ -1,9 +1,9 @@
 {
   "geode": "6.1.0",
   "gd": { "win": "2.2091" },
-  "id": "yourname.ai-deco",
+  "id": "szubo.ai-deco",
   "name": "AI Deco",
-  "version": "v1.0.0",
+  "version": "v1.1.0",
   "developer": "szubo",
   "description": "Select gameplay, type a theme, get decoration from Claude.",
   "settings": {
